@@ -1,0 +1,1 @@
+{"name": "GPS", "short_name": "GPS", "start_url": "./", "display": "standalone", "background_color": "#2e3338", "theme_color": "#15181b", "icons": [{"src": "icon.png", "sizes": "512x512", "type": "image/png"}]}

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>GPS</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#15181b">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+:root{color-scheme:dark}
+html,body,#map{height:100%;margin:0;background:#2e3338;color:#f5f5f0;font-family:'Arial Narrow',system-ui,sans-serif}
+.p{position:fixed;left:10px;right:10px;z-index:2;background:#15181bee;border:2px solid #b86bff;border-radius:16px;padding:10px}
+#arriba{top:calc(10px + env(safe-area-inset-top,0px))}#abajo{bottom:calc(30px + env(safe-area-inset-bottom,0px));display:flex;gap:8px}
+form{display:flex;gap:8px}input{flex:1;min-width:0;font-size:16px;background:#2e3338;color:#f5f5f0;border:0;border-radius:10px;padding:10px}
+button{font:700 16px inherit;background:#2e3338;color:#f5f5f0;border:1px solid #ffd23f;border-radius:10px;padding:10px}
+#abajo button{flex:1}#info{margin-top:8px;font-size:20px;font-weight:700}
+.yo{width:34px;height:34px;background:#ffd23f;clip-path:polygon(50% 0,90% 100%,50% 78%,10% 100%)}
+#sitios{display:flex;gap:8px;margin-top:8px}#sitios button{flex:1;padding:8px 2px}
+.sitio{font-size:22px;background:#15181b;border:3px solid #f5f5f0;border-radius:50%;width:38px;height:38px;display:grid;place-items:center}
+body.mini #map{position:fixed;left:14px;bottom:110px;width:min(62vw,280px);height:min(62vw,280px);border-radius:50%;overflow:hidden;border:5px solid #0b0c0d}
+body.mini .maplibregl-ctrl-attrib{right:25%;bottom:4px}
+</style></head><body>
+<div id="map"></div>
+<div id="arriba" class="p"><form id="f"><input id="q" placeholder="Buscar destino" enterkeyhint="search"><button>Buscar</button></form><div id="info" aria-live="polite">Buscando señal GPS…</div><div id="sitios"></div></div>
+<div id="abajo" class="p"><button id="centrar">Centrar</button><button id="voz">Voz: no</button><button id="fin">Borrar ruta</button><button id="mini">Minimapa</button></div>
+<script>
+const $=id=>document.getElementById(id), di=t=>$('info').textContent=t;
+const linea=(capa,color,ancho,filtro)=>({id:capa+color+ancho,type:'line',source:'o','source-layer':'transportation',...(filtro&&{filter:filtro}),layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':color,'line-width':['interpolate',['exponential',1.5],['zoom'],10,ancho/5,18,ancho*3]}});
+const zona=(capa,color)=>({id:capa,type:'fill',source:'o','source-layer':capa,paint:{'fill-color':color}});
+const clase=(...c)=>['match',['get','class'],c,true,false];
+const texto=(id,capa,color,extra)=>({id,type:'symbol',source:'o','source-layer':capa,layout:{'text-field':['get','name'],'text-font':['Noto Sans Bold'],'text-size':13,...extra},paint:{'text-color':color,'text-halo-color':'#15181b','text-halo-width':1.5}});
+const map=new maplibregl.Map({container:'map',center:[-3.7038,40.4168],zoom:13,attributionControl:{customAttribution:'Rutas: OSRM'},
+ style:{version:8,glyphs:'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+ sources:{o:{type:'vector',url:'https://tiles.openfreemap.org/planet'}},
+ layers:[{id:'fondo',type:'background',paint:{'background-color':'#2e3338'}},
+  zona('landcover','#3b4a3e'),zona('park','#4d6b46'),zona('water','#4f7f9e'),zona('building','#474d54'),
+  linea('t','#8b9197',3),
+  linea('t','#b9bec3',4,clase('secondary','tertiary')),
+  linea('t','#e4e6e8',5,clase('motorway','trunk','primary')),
+  texto('calles','transportation_name','#f5f5f0',{'symbol-placement':'line'}),
+  texto('lugares','place','#ffd23f',{'text-size':16})]}});
+map.on('load',()=>{map.addSource('r',{type:'geojson',data:vacio()});
+ for(const [id,color,w] of [['halo','#b86bff66',18],['ruta','#b86bff',8]])map.addLayer({id,type:'line',source:'r',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':color,'line-width':w}},'calles')});
+const vacio=()=>({type:'FeatureCollection',features:[]});
+const flecha=document.createElement('div');flecha.className='yo';
+const yo=new maplibregl.Marker({element:flecha,rotationAlignment:'map',pitchAlignment:'map'});
+const meta=new maplibregl.Marker({color:'#b86bff'});
+let pos,rumbo=0,seguir=true,destino,ruta,pasos,voz=false,ultima=0,dicho='',pedido=0;
+function metros(a,b){const k=111320,c=Math.cos(a[1]*Math.PI/180);return Math.hypot((b[0]-a[0])*k*c,(b[1]-a[1])*k)}
+function aSegmento(p,a,b){const c=Math.cos(p[1]*Math.PI/180),ax=(a[0]-p[0])*c,ay=a[1]-p[1],dx=(b[0]-a[0])*c,dy=b[1]-a[1];
+ const t=Math.max(0,Math.min(1,-(ax*dx+ay*dy)/(dx*dx+dy*dy||1)));return Math.hypot(ax+t*dx,ay+t*dy)*111320}
+function hablar(t){if(voz&&t!==dicho){dicho=t;const u=new SpeechSynthesisUtterance(t);u.lang='es-ES';speechSynthesis.speak(u)}}
+function frase(s){const m=s.maneuver,calle=s.name?' en '+s.name:'',lado=(m.modifier||'').includes('left')?'a la izquierda':'a la derecha';
+ if(m.type==='arrive')return 'llegarás a tu destino';
+ if(m.type.includes('roundabout')||m.type==='rotary')return `en la rotonda toma la salida ${m.exit||''}`;
+ if(m.modifier==='uturn')return 'cambia de sentido'+calle;
+ if(!m.modifier||m.modifier==='straight')return 'sigue recto'+calle;
+ return 'gira '+lado+calle}
+async function calcular(){if(!destino)return;if(!pos){di('Esperando tu ubicación…');return}
+ const n=++pedido;ultima=Date.now();di('Calculando ruta…');
+ try{const r=await fetch(`https://router.project-osrm.org/route/v1/driving/${pos};${destino}?overview=full&geometries=geojson&steps=true`);
+  const j=await r.json();if(n!==pedido)return;if(j.code!=='Ok')throw 0;
+  ruta=j.routes[0].geometry.coordinates;let i=0;
+  pasos=j.routes[0].legs[0].steps.map(s=>{let mejor=i;for(let k=i;k<ruta.length;k++)if(metros(ruta[k],s.maneuver.location)<metros(ruta[mejor],s.maneuver.location))mejor=k;i=mejor;return {s,i}});
+  map.getSource('r').setData({type:'Feature',geometry:j.routes[0].geometry});guiar()
+ }catch(e){if(n===pedido)di('No se pudo calcular la ruta. Toca el destino otra vez.')}}
+function guiar(){if(!ruta||ruta.length<2)return;let seg=0,min=1e12;
+ for(let k=0;k<ruta.length-1;k++){const d=aSegmento(pos,ruta[k],ruta[k+1]);if(d<min){min=d;seg=k}}
+ if(metros(pos,destino)<30){borrar();di('Has llegado');hablar('Has llegado a tu destino');return}
+ if(min>50&&Date.now()-ultima>10000){calcular();return}
+ let resto=metros(pos,ruta[seg+1]);for(let k=seg+1;k<ruta.length-1;k++)resto+=metros(ruta[k],ruta[k+1]);
+ const sig=pasos.find(p=>p.i>seg)||pasos[pasos.length-1];
+ let d=metros(pos,ruta[seg+1]);for(let k=seg+1;k<sig.i;k++)d+=metros(ruta[k],ruta[k+1]);
+ const f=frase(sig.s);
+ di(`En ${Math.round(d/10)*10} m, ${f}. Quedan ${(resto/1000).toFixed(1)} km`);
+ if(d<200)hablar('En breve, '+f)}
+function borrar(){pedido++;destino=ruta=null;dicho='';meta.remove();map.getSource('r')?.setData(vacio())}
+function ir(c){borrar();destino=c;meta.setLngLat(c).addTo(map);seguir=true;calcular()}
+function camara(){if(seguir&&pos)map.easeTo({center:pos,bearing:rumbo,pitch:55,zoom:17,padding:{top:document.body.classList.contains('mini')?0:260},duration:800})}
+map.on('click',e=>ir([e.lngLat.lng,e.lngLat.lat]));
+map.on('dragstart',()=>seguir=false);
+$('centrar').onclick=()=>{seguir=true;camara()};
+$('fin').onclick=()=>{borrar();di('Toca el mapa o busca un destino')};
+$('voz').onclick=e=>{voz=!voz;dicho='';e.target.textContent=voz?'Voz: sí':'Voz: no';if(voz)hablar('Voz activada');else speechSynthesis.cancel()};
+$('f').onsubmit=async e=>{e.preventDefault();$('q').blur();const q=$('q').value.trim();if(!q)return;di('Buscando…');
+ try{const cerca=pos?`&viewbox=${pos[0]-.3},${pos[1]+.3},${pos[0]+.3},${pos[1]-.3}`:'';
+  const j=await (await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=es&q=${encodeURIComponent(q)}${cerca}`)).json();
+  if(!j.length){di('No encontrado. Añade la ciudad.');return}
+  ir([+j[0].lon,+j[0].lat])}catch(err){di('La búsqueda ha fallado. Inténtalo de nuevo.')}};
+navigator.geolocation.watchPosition(g=>{const c=g.coords,nueva=[c.longitude,c.latitude],primera=!pos;
+ if(c.speed>1&&c.heading!=null)rumbo=c.heading;
+ pos=nueva;yo.setLngLat(pos).setRotation(rumbo).addTo(map);camara();
+ if(ruta)guiar();else if(destino&&Date.now()-ultima>10000)calcular();else if(primera)di('Toca el mapa o busca un destino')},
+ ()=>di('Sin ubicación. Abre la web con https y permite el acceso.'),{enableHighAccuracy:true});
+const SITIOS={casa:['🏠','Casa'],trabajo:['💼','Trabajo'],fav:['⭐','Favorito']},marcas={};
+let guardados={},guardando=false;
+try{guardados=JSON.parse(localStorage.getItem('sitios'))||{}}catch(e){}
+function marcar(k){marcas[k]?.remove();const el=document.createElement('div');el.className='sitio';el.textContent=SITIOS[k][0];
+ el.onclick=e=>{e.stopPropagation();ir(guardados[k])};marcas[k]=new maplibregl.Marker({element:el}).setLngLat(guardados[k]).addTo(map)}
+const barra=$('sitios'),bg=document.createElement('button');bg.textContent='Guardar';
+for(const k in SITIOS){const b=document.createElement('button');b.textContent=SITIOS[k].join(' ');barra.append(b);
+ b.onclick=()=>{if(guardando){const c=destino||pos;if(!c){di('Aún no hay ubicación');return}
+  guardados[k]=[...c];guardando=false;bg.textContent='Guardar';marcar(k);
+  try{localStorage.setItem('sitios',JSON.stringify(guardados));di(SITIOS[k][1]+' guardado')}catch(e){di('No se ha podido guardar')}}
+  else if(guardados[k])ir(guardados[k]);else di('Pulsa Guardar y luego '+SITIOS[k][1])};
+ if(guardados[k])marcar(k)}
+barra.append(bg);
+bg.onclick=()=>{guardando=!guardando;bg.textContent=guardando?'Cancelar':'Guardar';if(guardando)di('Elige dónde guardar el destino o tu posición')};
+$('mini').onclick=e=>{const m=document.body.classList.toggle('mini');e.target.textContent=m?'Mapa grande':'Minimapa';map.resize();camara()};
+const despierta=()=>navigator.wakeLock?.request('screen').catch(()=>{});
+document.addEventListener('click',despierta,{once:true});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)despierta()});
+</script></body></html>
